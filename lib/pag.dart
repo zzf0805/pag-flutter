@@ -148,6 +148,8 @@ class PAGViewState extends State<PAGView> {
   bool _hasLoadTexture = false;
   int _textureId = -1;
   bool _frameReady = false;
+  /// 是否已经向原生发起过释放，避免 dispose 与「init 异步回来时已 unmounted」两条路径重复释放
+  bool _released = false;
 
   double rawWidth = 0;
   double rawHeight = 0;
@@ -352,6 +354,11 @@ class PAGViewState extends State<PAGView> {
   }
 
   void notifyRelease() {
+    // textureId 还没拿到（init 未返回）或已经释放过：直接返回，避免无效/重复释放
+    if (_released || _textureId < 0) {
+      return;
+    }
+    _released = true;
     _channel.invokeMethod(_nativeRelease, {
       _argumentTextureId: _textureId,
       _argumentReuse: widget.reuse,

@@ -92,10 +92,11 @@ static int64_t GetCurrentTimeUS() {
 
 - (CVPixelBufferRef)copyPixelBuffer {
     
-    int64_t duration = [_player duration];
-    if(duration <= 0){
-        duration = 1;
-    }
+    // 文件没有有效时长（未加载成功/异常 PAG）时不进入区间循环，避免用 1µs 的假时长
+    // 无限空转，也避免把越界进度传给 PAGPlayer。
+    int64_t fileDuration = [_player duration];
+    BOOL hasPlayableContent = fileDuration > 0;
+    int64_t duration = hasPlayableContent ? fileDuration : 1;
 
     int64_t timestamp = GetCurrentTimeUS();
     double value = 0;
@@ -111,7 +112,7 @@ static int64_t GetCurrentTimeUS() {
     // While held (Stopped/Ended) the frame is pinned to the frozen elapsed time,
     // so compositing the texture does not advance a paused or ended animation.
     int64_t elapsed = (_state == TGPagPlaybackPlaying) ? (timestamp - start) : _heldElapsed;
-    if (_loopEndProgress > _loopStartProgress &&
+    if (hasPlayableContent && _loopEndProgress > _loopStartProgress &&
         (_loopStartProgress > 0 || _loopEndProgress < 1)) {
         // Range playback: [0, loopStart] plays exactly once, then the
         // [loopStart, loopEnd] window repeats _repeatCount times (-1 = endless).
@@ -160,12 +161,18 @@ static int64_t GetCurrentTimeUS() {
             }
         }
     }
+    // 兜底：任何异常参数都不允许把越界进度传给 PAGPlayer
+    if (value < 0) {
+        value = 0;
+    } else if (value > 1) {
+        value = 1;
+    }
     [_timelineLock unlock];
     if (fireEndEvent) {
-        _eventCallback(EventEnd);
+        [self notifyEvent:EventEnd];
     }
     if (fireRepeatEvent) {
-        _eventCallback(EventRepeat);
+        [self notifyEvent:EventRepeat];
     }
     [_player setProgress:value];
     [_player flush];
@@ -215,7 +222,22 @@ static int64_t GetCurrentTimeUS() {
 - (int64_t)loopCycleDuration:(int64_t)duration {
     int64_t cycle = static_cast<int64_t>(
         std::llround((_loopEndProgress - _loopStartProgress) * static_cast<double>(duration)));
-    return cycle > 0 ? cycle : duration;
+    // 窗口窄到不足半微秒时会四舍五入成 0；此时兜底为 1µs 而不是 duration，
+    // 否则 offset 会退化成接近整个文件时长，value 溢出到 [0,1] 之外。
+    return cycle > 0 ? cycle : 1;
+}
+
+/// 回调 block 都是可空的（setup 完成前/释放后为 nil），裸调用 nil block 会直接崩。
+- (void)notifyFrameUpdate {
+    if (_frameUpdateCallback) {
+        _frameUpdateCallback();
+    }
+}
+
+- (void)notifyEvent:(NSString *)event {
+    if (_eventCallback) {
+        _eventCallback(event);
+    }
 }
 
 /// The longest virtual play time that still shows content. Used to clamp a
@@ -299,7 +321,7 @@ static int64_t GetCurrentTimeUS() {
     _surface = [PAGSurface MakeOffscreen:CGSizeMake(_pagFile.width, _pagFile.height)];
     [_player setSurface:_surface];
     [self applyProgress:_initProgress hold:NO];
-    _frameUpdateCallback();
+    [self notifyFrameUpdate];
 }
 
 - (void)startRender
@@ -334,7 +356,7 @@ static int64_t GetCurrentTimeUS() {
     _state = TGPagPlaybackPlaying;
     _endFired = NO;
     [_timelineLock unlock];
-    _eventCallback(EventStart);
+    [self notifyEvent:EventStart];
 }
 
 - (void)stopRender
@@ -354,11 +376,11 @@ static int64_t GetCurrentTimeUS() {
     // cleanly instead of fast-forwarding by the stop->start wall-clock gap, and
     // copyPixelBuffer can no longer end again. EventCancel is always emitted.
     BOOL shouldFireEnd = [self applyProgress:_initProgress hold:YES];
-    _frameUpdateCallback();
+    [self notifyFrameUpdate];
     if (shouldFireEnd) {
-        _eventCallback(EventEnd);
+        [self notifyEvent:EventEnd];
     }
-    _eventCallback(EventCancel);
+    [self notifyEvent:EventCancel];
 }
 
 - (void)pauseRender{
@@ -394,7 +416,7 @@ static int64_t GetCurrentTimeUS() {
 
 - (void)setProgress:(double)progress{
     [self applyProgress:progress hold:NO];
-    _frameUpdateCallback();
+    [self notifyFrameUpdate];
 }
 
 // Single entry point for every externally requested progress change (Dart
@@ -466,7 +488,7 @@ static int64_t GetCurrentTimeUS() {
 
 - (void)update
 {
-    _frameUpdateCallback();
+    [self notifyFrameUpdate];
 }
 
 - (void)invalidateDisplayLink {

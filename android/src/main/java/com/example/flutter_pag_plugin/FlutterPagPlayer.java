@@ -4,6 +4,8 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.graphics.SurfaceTexture;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.animation.LinearInterpolator;
 
 import org.libpag.PAGFile;
@@ -32,6 +34,10 @@ public class FlutterPagPlayer extends PAGPlayer {
     private boolean loopStageSecond = false;
     // onAnimationStart 只在一次完整播放的最开始报一次，避免两段交界处重复上报
     private boolean startEventFired = false;
+    // 把「前段播完 → 进入循环段」的重启延后一帧执行，避免在 animator 自身回调里直接重启
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    // 播放代次：stop / start / release 时自增，用于丢弃过期的延后重启
+    private int playGeneration = 0;
 
     private MethodChannel channel;
     private long textureId;
@@ -64,8 +70,9 @@ public class FlutterPagPlayer extends PAGPlayer {
         this.loopRepeatCount = repeatCount;
         this.loopStart = sanitizeProgress(loopStart, 0.0D);
         this.loopEnd = sanitizeProgress(loopEnd, 1.0D);
-        if (!isLoopRangeEnabled()) {
-            // 未使用区间循环（含非法入参）：与历史实现完全一致
+        if (!isLoopRangeEnabled() || duration() <= 0) {
+            // 未使用区间循环（含非法入参），或 PAG 没有有效时长：
+            // 一律走历史实现，避免用 1ms 的假区间无限空转
             this.loopStart = 0.0D;
             this.loopEnd = 1.0D;
             int normalizedRepeatCount = repeatCount < 0 ? 0 : repeatCount;
@@ -146,6 +153,12 @@ public class FlutterPagPlayer extends PAGPlayer {
 
     // 区间模式下把 0~1 进度映射到「前段 / 区间循环段」的本地播放时间
     private void applyLoopProgress(double value) {
+        if (animator.isRunning()) {
+            // 播放中不重配 animator（改 floatValues / duration / repeatCount 会重置时间轴），
+            // 只在当前已配置的段内 seek；目标落在另一段时贴到该段边界。
+            seekWithinCurrentStage(value);
+            return;
+        }
         boolean introStage = loopStart > 0 && value <= loopStart;
         configureAnimatorForStage(introStage);
         long stageMs = stageDurationMs(introStage);
@@ -164,7 +177,25 @@ public class FlutterPagPlayer extends PAGPlayer {
         flush();
     }
 
+    // 播放中按当前已配置的段做 seek，不重配 animator
+    private void seekWithinCurrentStage(double value) {
+        boolean introStage = !loopStageSecond;
+        double stageStart = introStage ? 0.0D : loopStart;
+        double stageEnd = introStage ? loopStart : loopEnd;
+        double target = Math.max(stageStart, Math.min(value, stageEnd));
+        long stageMs = stageDurationMs(introStage);
+        double range = stageEnd - stageStart;
+        double localRatio = range > 0 ? (target - stageStart) / range : 0.0D;
+        localRatio = Math.max(0.0D, Math.min(localRatio, 1.0D));
+        this.currentPlayTime = Math.round(localRatio * (double) stageMs);
+        this.animator.setCurrentPlayTime(currentPlayTime);
+        this.progress = target;
+        setProgress(target);
+        flush();
+    }
+
     public void start() {
+        playGeneration++;
         if (isLoopRangeEnabled() && !animator.isStarted()) {
             // 新一轮播放：有前段就先播前段，否则直接进入区间循环
             configureAnimatorForStage(loopStart > 0 && stageDurationMs(true) > 0);
@@ -174,6 +205,7 @@ public class FlutterPagPlayer extends PAGPlayer {
     }
 
     public void stop() {
+        playGeneration++;
         pause();
         setProgressValue(initProgress);
     }
@@ -231,9 +263,12 @@ public class FlutterPagPlayer extends PAGPlayer {
     @Override
     public void release() {
         super.release();
+        playGeneration++;
+        mainHandler.removeCallbacksAndMessages(null);
         animator.cancel();
         animator.removeAllUpdateListeners();
         animator.removeAllListeners();
+        isRelease = true;
         //此处如果放入子线程处理，会打印gl的错误日志，挪到主线程
         if (WorkThreadExecutor.multiThread) {
             synchronized (this) {
@@ -244,7 +279,6 @@ public class FlutterPagPlayer extends PAGPlayer {
             if (getSurface() != null) getSurface().release();
 
         }
-        isRelease = true;
     }
 
     @Override
@@ -306,9 +340,19 @@ public class FlutterPagPlayer extends PAGPlayer {
             super.onAnimationEnd(animation);
             if (isLoopRangeEnabled()) {
                 if (!loopStageSecond) {
-                    // 前段播完：进入区间循环，不上报结束
-                    configureAnimatorForStage(false);
-                    animator.start();
+                    // 前段播完：延后一帧切到区间循环，避免在 animator 自身回调里重启自己
+                    final int generation = playGeneration;
+                    mainHandler.post(() -> {
+                        if (isRelease || generation != playGeneration) {
+                            // 已经 release，或期间被 stop()/start() 打断，丢弃这次重启
+                            return;
+                        }
+                        configureAnimatorForStage(false);
+                        animator.start();
+                    });
+                    return;
+                }
+                if (isRelease) {
                     return;
                 }
                 // 区间循环真正结束：停在区间终点并上报一次结束

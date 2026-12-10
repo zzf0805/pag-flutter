@@ -476,7 +476,12 @@ public class FlutterPagPlugin implements FlutterPlugin, MethodCallHandler {
     }
 
     void setProgress(MethodCall call) {
-        double progress = call.argument(_argumentProgress);
+        // 参数缺失时不要直接拆箱，避免 NullPointerException
+        final Object progressArg = call.argument(_argumentProgress);
+        if (!(progressArg instanceof Number)) {
+            return;
+        }
+        double progress = ((Number) progressArg).doubleValue();
         FlutterPagPlayer flutterPagPlayer = getFlutterPagPlayer(call);
         if (flutterPagPlayer != null) {
             flutterPagPlayer.setProgressValue(progress);
@@ -484,11 +489,17 @@ public class FlutterPagPlugin implements FlutterPlugin, MethodCallHandler {
     }
 
     void release(MethodCall call) {
-        final boolean reuse = call.argument(_argumentReuse);
+        // 逐个判空再取值，参数缺失时不要直接拆箱（会 NullPointerException）
+        final Object reuseArg = call.argument(_argumentReuse);
+        final boolean reuse = reuseArg instanceof Boolean && (Boolean) reuseArg;
         final String reuseKey = call.argument(_argumentReuseKey);
-        final int viewId = call.argument(_argumentViewId);
-        final int textureId = call.argument(_argumentTextureId);
-        final boolean frameAvailable = call.argument(_argumentFrameAvailable); //标记surface是否正常，不正常不走缓存
+        final Object viewIdArg = call.argument(_argumentViewId);
+        final int viewId = viewIdArg instanceof Number ? ((Number) viewIdArg).intValue() : -1;
+        final Object textureIdArg = call.argument(_argumentTextureId);
+        final int textureId = textureIdArg instanceof Number ? ((Number) textureIdArg).intValue() : -1;
+        final Object frameAvailableArg = call.argument(_argumentFrameAvailable);
+        //标记surface是否正常，不正常不走缓存
+        final boolean frameAvailable = frameAvailableArg instanceof Boolean && (Boolean) frameAvailableArg;
 
 
         if (reuseEnabled && reuse && reuseKey != null && !reuseKey.isEmpty()) {
