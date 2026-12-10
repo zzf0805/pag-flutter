@@ -73,7 +73,7 @@ public class FlutterPagPlayer extends PAGPlayer {
             animator.setRepeatCount(normalizedRepeatCount - 1);
             loopStageSecond = false;
         } else {
-            configureAnimatorForStage(loopStart > 0 && stageDurationMs(false) > 0);
+            configureAnimatorForStage(loopStart > 0 && stageDurationMs(true) > 0);
         }
         startEventFired = false;
         setProgressValue(initProgress);
@@ -95,28 +95,28 @@ public class FlutterPagPlayer extends PAGPlayer {
         return Math.max(0.0D, Math.min(value, 1.0D));
     }
 
-    // 某一段的时长（毫秒）：loopStage = false 为前段，true 为区间循环段
-    private long stageDurationMs(boolean loopStage) {
+    // 某一段的时长（毫秒）：introStage = true 为前段（只播一次），false 为区间循环段
+    private long stageDurationMs(boolean introStage) {
         long fileDurationMs = duration() / 1000L;
         if (fileDurationMs <= 0) {
             fileDurationMs = 1L;
         }
-        if (!loopStage) {
+        if (introStage) {
             return Math.max(Math.round(fileDurationMs * loopStart), 0L);
         }
         return Math.max(Math.round(fileDurationMs * (loopEnd - loopStart)), 1L);
     }
 
-    // 把 animator 配置成指定的一段（仅区间模式使用）
-    private void configureAnimatorForStage(boolean loopStage) {
-        loopStageSecond = loopStage;
-        if (!loopStage) {
+    // 把 animator 配置成指定的一段（仅区间模式使用）；introStage = false 即进入循环段
+    private void configureAnimatorForStage(boolean introStage) {
+        loopStageSecond = !introStage;
+        if (introStage) {
             animator.setFloatValues(0.0F, (float) loopStart);
-            animator.setDuration(stageDurationMs(false));
+            animator.setDuration(stageDurationMs(true));
             animator.setRepeatCount(0);
         } else {
             animator.setFloatValues((float) loopStart, (float) loopEnd);
-            animator.setDuration(stageDurationMs(true));
+            animator.setDuration(stageDurationMs(false));
             animator.setRepeatCount(loopRepeatCount < 0 ? ValueAnimator.INFINITE : Math.max(loopRepeatCount - 1, 0));
         }
     }
@@ -167,7 +167,7 @@ public class FlutterPagPlayer extends PAGPlayer {
     public void start() {
         if (isLoopRangeEnabled() && !animator.isStarted()) {
             // 新一轮播放：有前段就先播前段，否则直接进入区间循环
-            configureAnimatorForStage(loopStart > 0 && stageDurationMs(false) > 0);
+            configureAnimatorForStage(loopStart > 0 && stageDurationMs(true) > 0);
             startEventFired = false;
         }
         animator.start();
@@ -307,7 +307,7 @@ public class FlutterPagPlayer extends PAGPlayer {
             if (isLoopRangeEnabled()) {
                 if (!loopStageSecond) {
                     // 前段播完：进入区间循环，不上报结束
-                    configureAnimatorForStage(true);
+                    configureAnimatorForStage(false);
                     animator.start();
                     return;
                 }
