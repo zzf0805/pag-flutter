@@ -82,6 +82,12 @@ static int64_t GetCurrentTimeUS() {
     // the whole PAGFile load, and the raster thread must not stall behind file
     // loading. The lock is never held across PAGPlayer/PAGFile calls.
     NSLock *_timelineLock;
+    // Loop range in 0~1 progress. Together they turn the playback into
+    // "play [0, loopStart] once, then repeat [loopStart, loopEnd]".
+    // The defaults (0 and 1) cover the whole file, which is exactly the
+    // historical behavior, so callers that never set a range are unaffected.
+    double _loopStartProgress;
+    double _loopEndProgress;
 }
 
 - (CVPixelBufferRef)copyPixelBuffer {
@@ -105,21 +111,53 @@ static int64_t GetCurrentTimeUS() {
     // While held (Stopped/Ended) the frame is pinned to the frozen elapsed time,
     // so compositing the texture does not advance a paused or ended animation.
     int64_t elapsed = (_state == TGPagPlaybackPlaying) ? (timestamp - start) : _heldElapsed;
-    int64_t count = elapsed / duration;
-    if (_repeatCount >= 0 && count >= _repeatCount) {
-        value = 1;
-        if (_state == TGPagPlaybackPlaying) {
-            _state = TGPagPlaybackEnded;
-            _heldElapsed = static_cast<int64_t>(_repeatCount) * duration;
-            _endFired = YES;
-            fireEndEvent = YES;
+    if (_loopEndProgress > _loopStartProgress &&
+        (_loopStartProgress > 0 || _loopEndProgress < 1)) {
+        // Range playback: [0, loopStart] plays exactly once, then the
+        // [loopStart, loopEnd] window repeats _repeatCount times (-1 = endless).
+        // All arithmetic stays in the same virtual microseconds used by the
+        // non-range path, so pause/stop/resume keep working unchanged.
+        int64_t intro = [self loopIntroDuration:duration];
+        int64_t cycle = [self loopCycleDuration:duration];
+        if (elapsed < intro) {
+            value = static_cast<double>(elapsed) / duration;
+        } else {
+            int64_t after = elapsed - intro;
+            int64_t rounds = cycle > 0 ? after / cycle : 0;
+            if (_repeatCount >= 0 && rounds >= static_cast<int64_t>(_repeatCount)) {
+                value = _loopEndProgress;
+                if (_state == TGPagPlaybackPlaying) {
+                    _state = TGPagPlaybackEnded;
+                    _heldElapsed = intro + static_cast<int64_t>(_repeatCount) * cycle;
+                    _endFired = YES;
+                    fireEndEvent = YES;
+                }
+            } else {
+                int64_t offset = cycle > 0 ? (after % cycle) : 0;
+                value = _loopStartProgress + static_cast<double>(offset) / duration;
+                if (_state == TGPagPlaybackPlaying && _currRepeatCount < rounds) {
+                    _currRepeatCount = rounds;
+                    fireRepeatEvent = YES;
+                }
+            }
         }
     } else {
-        int64_t playTime = elapsed % duration;
-        value = static_cast<double>(playTime) / duration;
-        if (_state == TGPagPlaybackPlaying && _currRepeatCount < count) {
-            _currRepeatCount = count;
-            fireRepeatEvent = YES;
+        int64_t count = elapsed / duration;
+        if (_repeatCount >= 0 && count >= _repeatCount) {
+            value = 1;
+            if (_state == TGPagPlaybackPlaying) {
+                _state = TGPagPlaybackEnded;
+                _heldElapsed = static_cast<int64_t>(_repeatCount) * duration;
+                _endFired = YES;
+                fireEndEvent = YES;
+            }
+        } else {
+            int64_t playTime = elapsed % duration;
+            value = static_cast<double>(playTime) / duration;
+            if (_state == TGPagPlaybackPlaying && _currRepeatCount < count) {
+                _currRepeatCount = count;
+                fireRepeatEvent = YES;
+            }
         }
     }
     [_timelineLock unlock];
@@ -141,8 +179,92 @@ static int64_t GetCurrentTimeUS() {
     if (self = [super init]) {
         _textureId = @-1;
         _timelineLock = [[NSLock alloc] init];
+        _loopStartProgress = 0.0;
+        _loopEndProgress = 1.0;
     }
     return self;
+}
+
+/// Sets the loop window in 0~1 progress. Passing 0 / 1 (or any invalid pair)
+/// restores whole-file playback, i.e. the behavior of every existing caller.
+- (void)setLoopStartProgress:(double)loopStart loopEndProgress:(double)loopEnd {
+    if (std::isnan(loopStart)) {
+        loopStart = 0.0;
+    }
+    if (std::isnan(loopEnd)) {
+        loopEnd = 1.0;
+    }
+    loopStart = std::fmax(0.0, std::fmin(1.0, loopStart));
+    loopEnd = std::fmax(0.0, std::fmin(1.0, loopEnd));
+    if (loopEnd <= loopStart) {
+        loopStart = 0.0;
+        loopEnd = 1.0;
+    }
+    [_timelineLock lock];
+    _loopStartProgress = loopStart;
+    _loopEndProgress = loopEnd;
+    [_timelineLock unlock];
+}
+
+/// Length of the one-shot intro, in microseconds of the file timeline.
+- (int64_t)loopIntroDuration:(int64_t)duration {
+    return static_cast<int64_t>(std::llround(_loopStartProgress * static_cast<double>(duration)));
+}
+
+/// Length of one loop cycle, in microseconds of the file timeline.
+- (int64_t)loopCycleDuration:(int64_t)duration {
+    int64_t cycle = static_cast<int64_t>(
+        std::llround((_loopEndProgress - _loopStartProgress) * static_cast<double>(duration)));
+    return cycle > 0 ? cycle : duration;
+}
+
+/// The longest virtual play time that still shows content. Used to clamp a
+/// paused position when a finite repeatCount is set.
+- (int64_t)maxPlayableDuration:(int64_t)duration {
+    if (_repeatCount < 0) {
+        return INT64_MAX;
+    }
+    int64_t rounds = static_cast<int64_t>(_repeatCount);
+    if (!(_loopEndProgress > _loopStartProgress &&
+          (_loopStartProgress > 0 || _loopEndProgress < 1))) {
+        return rounds * duration;
+    }
+    return [self loopIntroDuration:duration] + rounds * [self loopCycleDuration:duration];
+}
+
+/// Rounds completed at a given virtual play time, expressed in the same units
+/// the repeat-event de-duplication uses: whole file passes for the default
+/// window, loop cycles for a range window.
+- (int64_t)repeatRoundsForElapsed:(int64_t)elapsed duration:(int64_t)duration {
+    if (!(_loopEndProgress > _loopStartProgress &&
+          (_loopStartProgress > 0 || _loopEndProgress < 1))) {
+        return duration > 0 ? elapsed / duration : 0;
+    }
+    int64_t intro = [self loopIntroDuration:duration];
+    if (elapsed <= intro) {
+        return 0;
+    }
+    int64_t cycle = [self loopCycleDuration:duration];
+    return cycle > 0 ? (elapsed - intro) / cycle : 0;
+}
+
+/// Maps a 0~1 progress to the virtual play time used by the timeline. For the
+/// default 0/1 window this is exactly progress * duration; with a range it is
+/// the inverse of the mapping done in copyPixelBuffer (round number is implied,
+/// so it always lands in the first cycle of the window).
+- (int64_t)playedTimeForProgress:(double)progress duration:(int64_t)duration {
+    if (!(_loopEndProgress > _loopStartProgress &&
+          (_loopStartProgress > 0 || _loopEndProgress < 1))) {
+        return static_cast<int64_t>(progress * static_cast<double>(duration));
+    }
+    int64_t intro = [self loopIntroDuration:duration];
+    if (progress <= _loopStartProgress) {
+        return static_cast<int64_t>(std::llround(progress * static_cast<double>(duration)));
+    }
+    double local = (progress - _loopStartProgress) / (_loopEndProgress - _loopStartProgress);
+    local = std::fmax(0.0, std::fmin(1.0, local));
+    int64_t cycle = [self loopCycleDuration:duration];
+    return intro + static_cast<int64_t>(std::llround(local * static_cast<double>(cycle)));
 }
 
 - (void)setUpWithPagData:(NSData*)pagData
@@ -255,13 +377,13 @@ static int64_t GetCurrentTimeUS() {
             elapsed = 0;
         }
         if (_repeatCount >= 0) {
-            int64_t maxElapsed = static_cast<int64_t>(_repeatCount) * (duration > 0 ? duration : 1);
+            int64_t maxElapsed = [self maxPlayableDuration:(duration > 0 ? duration : 1)];
             if (elapsed > maxElapsed) {
                 elapsed = maxElapsed;
             }
         }
         _heldElapsed = elapsed;
-        _currRepeatCount = (duration > 0) ? (elapsed / duration) : 0;
+        _currRepeatCount = [self repeatRoundsForElapsed:elapsed duration:duration];
         _state = TGPagPlaybackStopped;
     }
     [_timelineLock unlock];
@@ -304,7 +426,11 @@ static int64_t GetCurrentTimeUS() {
     }
     progress = std::fmax(0.0, std::fmin(1.0, progress));
     int64_t duration = [_player duration];
-    int64_t playedTime = (duration > 0) ? static_cast<int64_t>(progress * duration) : 0;
+    int64_t playedTime =
+        [self playedTimeForProgress:progress duration:(duration > 0 ? duration : 1)];
+    if (duration <= 0) {
+        playedTime = 0;
+    }
     int64_t timestamp = GetCurrentTimeUS();
     BOOL shouldFireEnd = NO;
     [_timelineLock lock];
@@ -318,7 +444,7 @@ static int64_t GetCurrentTimeUS() {
         _heldElapsed = playedTime;
         _state = TGPagPlaybackStopped;
     }
-    _currRepeatCount = (duration > 0) ? (playedTime / duration) : 0;
+    _currRepeatCount = [self repeatRoundsForElapsed:playedTime duration:duration];
     [_timelineLock unlock];
     [_player setProgress:progress];
     [_player flush];

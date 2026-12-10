@@ -1,3 +1,10 @@
+## 1.0.10+kids.loop1（fork，kidseng_flutter 定制）
+* 新增区间循环能力：`PAGView` 增加 `loopStart` / `loopEnd`（0~1 进度，默认 0 / 1）
+* 语义：`[0, loopStart]` 播放一次，之后在 `[loopStart, loopEnd]` 内按 `repeatCount` 循环（-1 无限循环）
+* 默认值与不传该参数时行为与 1.0.10 完全一致（iOS / Android 均只在区间生效时走新逻辑）
+* iOS：时间轴改为把「虚拟播放时长」映射到区间进度，`pause/stop/setProgress/resume` 语义不变
+* Android：区间模式下 animator 分两段驱动（前段一次 + 区间循环），`onAnimationStart` 只上报一次，`onAnimationEnd` 只在区间循环真正结束时上报
+
 ## 1.0.10
 * 修复iOS上setProgress与start不生效的问题
 * 修复iOS上动画暂停后恢复会跳过暂停时长的问题

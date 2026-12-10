@@ -53,6 +53,10 @@ typedef void(^PAGEventCallback)(NSString *);
 
 - (void)setRepeatCount:(int)repeatCount;
 
+/// 设置区间循环窗口（0~1 播放进度）。默认 0 / 1 表示整段播放；
+/// 传 0 / 1、越界或 loopEnd <= loopStart 时同样退回整段播放。
+- (void)setLoopStartProgress:(double)loopStart loopEndProgress:(double)loopEnd;
+
 - (NSArray<NSString *> *)getLayersUnderPoint:(CGPoint)point;
 
 @end

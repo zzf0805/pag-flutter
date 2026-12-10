@@ -33,6 +33,8 @@ static NSString *const argumentPackage = @"package";
 static NSString *const argumentUrl = @"url";
 static NSString *const argumentBytesData = @"bytesData";
 static NSString *const argumentRepeatCount = @"repeatCount";
+static NSString *const argumentLoopStart = @"loopStart";
+static NSString *const argumentLoopEnd = @"loopEnd";
 static NSString *const argumentInitProgress = @"initProgress";
 static NSString *const argumentAutoPlay = @"autoPlay";
 static NSString *const argumentWidth = @"width";
@@ -91,6 +93,18 @@ static NSString *const eventUpdate = @"onAnimationUpdate";
 
 /// 保存reuseKey和对应复用信息对象
 @property (nonatomic, strong) NSMutableDictionary<NSString *, ReuseItem *> *reuseMap;
+
+/// 创建并初始化渲染器，loopStart / loopEnd 为区间循环窗口（0~1 进度，默认 0 / 1 整段播放）
+-(void)pagRenderWithPagData:(NSData *)pagData
+                   progress:(double)progress
+                repeatCount:(int)repeatCount
+                  loopStart:(double)loopStart
+                    loopEnd:(double)loopEnd
+                   autoPlay:(BOOL)autoPlay
+                     result:(FlutterResult)result
+                      reuse:(bool)reuse
+                   reuseKey:(NSString *)reuseKey
+                     viewId:(int)viewId;
 
 @end
 
@@ -271,6 +285,18 @@ static NSString *const eventUpdate = @"onAnimationUpdate";
     if(arguments[argumentRepeatCount]){
         repeatCount = [[arguments objectForKey:argumentRepeatCount] intValue];
     }
+
+    // 区间循环区间，缺省 0 / 1 表示整段播放（保持历史行为不变）
+    double loopStart = 0.0;
+    id loopStartValue = arguments[argumentLoopStart];
+    if (loopStartValue && [loopStartValue isKindOfClass:NSNumber.class]) {
+        loopStart = [loopStartValue doubleValue];
+    }
+    double loopEnd = 1.0;
+    id loopEndValue = arguments[argumentLoopEnd];
+    if (loopEndValue && [loopEndValue isKindOfClass:NSNumber.class]) {
+        loopEnd = [loopEndValue doubleValue];
+    }
     
     BOOL autoPlay = NO;
     if(arguments[argumentAutoPlay]){
@@ -338,7 +364,7 @@ static NSString *const eventUpdate = @"onAnimationUpdate";
         if (pagData){
             [self pagRenderWithPagData:pagData 
                               progress:initProgress
-                           repeatCount:repeatCount
+                           repeatCount:repeatCount loopStart:loopStart loopEnd:loopEnd
                               autoPlay:autoPlay
                                 result:result 
                                  reuse:reuse
@@ -366,7 +392,7 @@ static NSString *const eventUpdate = @"onAnimationUpdate";
                     [weak_self setCacheData:key data:pagData];
                     [weak_self pagRenderWithPagData:data 
                                            progress:initProgress
-                                        repeatCount:repeatCount
+                                        repeatCount:repeatCount loopStart:loopStart loopEnd:loopEnd
                                            autoPlay:autoPlay
                                              result:result
                                               reuse:reuse 
@@ -383,7 +409,7 @@ static NSString *const eventUpdate = @"onAnimationUpdate";
         }else{
             [self pagRenderWithPagData:pagData 
                               progress:initProgress
-                           repeatCount:repeatCount
+                           repeatCount:repeatCount loopStart:loopStart loopEnd:loopEnd
                               autoPlay:autoPlay
                                 result:result
                                  reuse:reuse
@@ -398,7 +424,7 @@ static NSString *const eventUpdate = @"onAnimationUpdate";
         if(typedData.type == FlutterStandardDataTypeUInt8 && typedData.data != nil){
             [self pagRenderWithPagData:typedData.data 
                               progress:initProgress
-                           repeatCount:repeatCount
+                           repeatCount:repeatCount loopStart:loopStart loopEnd:loopEnd
                               autoPlay:autoPlay
                                 result:result
                                  reuse:reuse
@@ -499,7 +525,7 @@ static NSString *const eventUpdate = @"onAnimationUpdate";
     }
 }
 
--(void)pagRenderWithPagData:(NSData *)pagData progress:(double)progress repeatCount:(int)repeatCount autoPlay:(BOOL)autoPlay result:(FlutterResult)result reuse:(bool)reuse reuseKey:(NSString *)reuseKey viewId:(int)viewId{
+-(void)pagRenderWithPagData:(NSData *)pagData progress:(double)progress repeatCount:(int)repeatCount loopStart:(double)loopStart loopEnd:(double)loopEnd autoPlay:(BOOL)autoPlay result:(FlutterResult)result reuse:(bool)reuse reuseKey:(NSString *)reuseKey viewId:(int)viewId{
     __block int64_t textureId = -1;
     __weak typeof(self) weakSelf = self;
     __block TGFlutterPagRender *render;
@@ -539,6 +565,7 @@ static NSString *const eventUpdate = @"onAnimationUpdate";
             return;
         }
         [render setRepeatCount:repeatCount];
+        [render setLoopStartProgress:loopStart loopEndProgress:loopEnd];
         [render setUpWithPagData:pagData progress:progress frameUpdateCallback:^{
             dispatch_async(dispatch_get_main_queue(), ^(){
                 [weakSelf.textures textureFrameAvailable:textureId];

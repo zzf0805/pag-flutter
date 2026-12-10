@@ -79,6 +79,8 @@ public class FlutterPagPlugin implements FlutterPlugin, MethodCallHandler {
     final static String _argumentUrl = "url";
     final static String _argumentBytes = "bytesData";
     final static String _argumentRepeatCount = "repeatCount";
+    final static String _argumentLoopStart = "loopStart";
+    final static String _argumentLoopEnd = "loopEnd";
     final static String _argumentInitProgress = "initProgress";
     final static String _argumentAutoPlay = "autoPlay";
     final static String _argumentWidth = "width";
@@ -318,6 +320,12 @@ public class FlutterPagPlugin implements FlutterPlugin, MethodCallHandler {
         final double initProgress = call.argument(_argumentInitProgress);
         final boolean autoPlay = call.argument(_argumentAutoPlay);
 
+        // 区间循环窗口，缺省 0 / 1 表示整段播放（保持历史行为不变）
+        final Object loopStartArg = call.argument(_argumentLoopStart);
+        final Object loopEndArg = call.argument(_argumentLoopEnd);
+        final double loopStart = loopStartArg instanceof Number ? ((Number) loopStartArg).doubleValue() : 0.0;
+        final double loopEnd = loopEndArg instanceof Number ? ((Number) loopEndArg).doubleValue() : 1.0;
+
         final boolean reuse = call.argument(_argumentReuse);
         final String reuseKey = call.argument(_argumentReuseKey);
         final int viewId = call.argument(_argumentViewId);
@@ -381,7 +389,7 @@ public class FlutterPagPlugin implements FlutterPlugin, MethodCallHandler {
             pagPlayer.setSurface(pagSurface);
         }
         WorkThreadExecutor.getInstance().post(() -> {
-            pagPlayer.init(composition, repeatCount, initProgress, channel, Long.parseLong(currentId));
+            pagPlayer.init(composition, repeatCount, loopStart, loopEnd, initProgress, channel, Long.parseLong(currentId));
             pagPlayer.updateBufferSize();
 
             handler.post(new Runnable() {

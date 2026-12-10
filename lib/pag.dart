@@ -29,6 +29,21 @@ class PAGView extends StatefulWidget {
   /// 循环次数
   final int repeatCount;
 
+  /// 循环区间起点，取值 0~1 的播放进度（默认 0，即从头开始）
+  ///
+  /// 与 [loopEnd] 组成「先播一遍前段、再循环后段」的能力：
+  /// - `[0, loopStart]` 只播放一次；
+  /// - 之后在 `[loopStart, loopEnd]` 区间内按 [repeatCount] 循环（-1 表示无限循环）。
+  ///
+  /// 默认 `loopStart = 0`、`loopEnd = 1`，即整段循环，与原有行为完全一致。
+  /// 进度按 PAG 文件的总时长换算，例：5s 的 PAG 想循环后 1s，传 `loopStart = 0.8, loopEnd = 1.0`。
+  final double loopStart;
+
+  /// 循环区间终点，取值 0~1 的播放进度（默认 1，即播放到结尾）
+  ///
+  /// 需大于 [loopStart]；非法值（`loopEnd <= loopStart` 或越界）会被忽略并退回整段播放。
+  final double loopEnd;
+
   /// 初始化完成
   final PAGCallback? onInit;
 
@@ -59,6 +74,8 @@ class PAGView extends StatefulWidget {
     this.width,
     this.height,
     this.repeatCount = REPEAT_COUNT_DEFAULT,
+    this.loopStart = 0,
+    this.loopEnd = 1,
     this.initProgress = 0,
     this.autoPlay = false,
     this.onInit,
@@ -81,6 +98,8 @@ class PAGView extends StatefulWidget {
     this.width,
     this.height,
     this.repeatCount = REPEAT_COUNT_DEFAULT,
+    this.loopStart = 0,
+    this.loopEnd = 1,
     this.initProgress = 0,
     this.autoPlay = false,
     this.package,
@@ -103,6 +122,8 @@ class PAGView extends StatefulWidget {
     this.width,
     this.height,
     this.repeatCount = REPEAT_COUNT_DEFAULT,
+    this.loopStart = 0,
+    this.loopEnd = 1,
     this.initProgress = 0,
     this.autoPlay = false,
     this.package,
@@ -158,6 +179,8 @@ class PAGViewState extends State<PAGView> {
   static const String _argumentUrl = 'url';
   static const String _argumentBytes = 'bytesData';
   static const String _argumentRepeatCount = 'repeatCount';
+  static const String _argumentLoopStart = 'loopStart';
+  static const String _argumentLoopEnd = 'loopEnd';
   static const String _argumentInitProgress = 'initProgress';
   static const String _argumentAutoPlay = 'autoPlay';
   static const String _argumentWidth = 'width';
@@ -224,10 +247,22 @@ class PAGViewState extends State<PAGView> {
     // return _frameReady;
   }
 
+  /// 归一化循环区间：越界或非法（loopEnd <= loopStart）时退回整段播放，
+  /// 保证不传 loop 参数的老用法行为完全不变。
+  static List<double> normalizeLoopRange(double loopStart, double loopEnd) {
+    double start = loopStart.isNaN ? 0 : loopStart.clamp(0.0, 1.0);
+    double end = loopEnd.isNaN ? 1 : loopEnd.clamp(0.0, 1.0);
+    if (end <= start) {
+      return [0, 1];
+    }
+    return [start, end];
+  }
+
   // 初始化
   void newTexture() async {
     int repeatCount = widget.repeatCount <= 0 && widget.repeatCount != PAGView.REPEAT_COUNT_LOOP ? PAGView.REPEAT_COUNT_DEFAULT : widget.repeatCount;
     double initProcess = widget.initProgress < 0 ? 0 : widget.initProgress;
+    List<double> loopRange = normalizeLoopRange(widget.loopStart, widget.loopEnd);
 
     try {
       dynamic result = await _channel.invokeMethod(_nativeInit, {
@@ -236,6 +271,8 @@ class PAGViewState extends State<PAGView> {
         _argumentUrl: widget.url,
         _argumentBytes: widget.bytesData,
         _argumentRepeatCount: repeatCount,
+        _argumentLoopStart: loopRange[0],
+        _argumentLoopEnd: loopRange[1],
         _argumentInitProgress: initProcess,
         _argumentAutoPlay: widget.autoPlay,
         _argumentReuse: widget.reuse,
